@@ -29,11 +29,14 @@ const exnessAPI = require('./exness-api');
 // Push prefix: [SNIPER] in Telegram messages
 const SniperEngine = require('./smc-engine-sniper');
 const sniperEngines = [
-  SniperEngine.makeSniperEngine('BTC', 'btcusdt', {
+  SniperEngine.makeSniperEngine('BTC', 'btcusd', {
     slBuffer: 150, minRisk: 150, maxRisk: 3000
   }),
-  SniperEngine.makeSniperEngine('XAU', 'paxgusdt', {
+  SniperEngine.makeSniperEngine('XAU', 'xauusd', {
     slBuffer: 5.0, minRisk: 6, maxRisk: 30
+  }),
+  SniperEngine.makeSniperEngine('EUR', 'eurusd', {
+    slBuffer: 0.0008, minRisk: 0.0008, maxRisk: 0.0050
   })
 ];
 // Map for quick lookup by symbol — used to route Exness ticks into Sniper engines
@@ -45,8 +48,9 @@ let sniperBootstrapped = false;
 // EUR removed — Binance EURUSDT price diverges too much from Exness EURUSD (100+ pip gap)
 const CleanEngine = require('./smc-engine-cl');
 const clEngines = [
-  CleanEngine.makeCLEngine('BTC', 'btcusdt', { futures: false, weekendSuppress: false }),
-  CleanEngine.makeCLEngine('XAU', 'paxgusdt', { futures: false, weekendSuppress: false })
+  CleanEngine.makeCLEngine('BTC', 'btcusd', { futures: false, weekendSuppress: false }),
+  CleanEngine.makeCLEngine('XAU', 'xauusd', { futures: false, weekendSuppress: false }),
+  CleanEngine.makeCLEngine('EUR', 'eurusd', { futures: false, weekendSuppress: true })
 ];
 const clBySymbol = {};
 clEngines.forEach(e => { clBySymbol[e.symbol] = e; });
@@ -68,19 +72,24 @@ const CONFIG = {
   minGrade: process.env.MIN_GRADE || 'A',          // A, AB, or ABC
 };
 
-// ===== ENGINES — BTC + XAU only (EUR removed — data gap too large) =====
+// ===== ENGINES — BTC + XAU + EUR (EUR reinstated — Exness native data eliminates price gap) =====
 // SL buffers widened 2026-11-20: BTC 50→150, XAU 2.5→5.0
-// Old buffers were too tight — trades hit SL on normal pullbacks before the move played out.
+// EUR reinstated 2026-11-28: Native Exness API provides exact broker prices — no gap
 const engines = [
-  makeEngine('BTC', 'btcusdt', {
+  makeEngine('BTC', 'btcusd', {
     prefix: 'btc', slBuffer: 150, minRisk: 150, maxRisk: 3000,
     roundStars: 2, riskWidePct: 0.008, breakoutTh: 0.003, pullbackTh: 0.01,
     roundStep: 1000, weekendSuppress: false, futures: false
   }),
-  makeEngine('XAU', 'paxgusdt', {
+  makeEngine('XAU', 'xauusd', {
     prefix: 'gold', slBuffer: 5.0, minRisk: 6, maxRisk: 30,
     roundStars: 1, riskWidePct: 0.008, breakoutTh: 0.0015, pullbackTh: 0.005,
     roundStep: 100, weekendSuppress: false, futures: false
+  }),
+  makeEngine('EUR', 'eurusd', {
+    prefix: 'eur', slBuffer: 0.0008, minRisk: 0.0008, maxRisk: 0.0050,
+    roundStars: 3, riskWidePct: 0.008, breakoutTh: 0.0005, pullbackTh: 0.002,
+    roundStep: 0.01, weekendSuppress: true, futures: false
   })
 ];
 
@@ -129,7 +138,7 @@ async function sendToChat(chatId, text) {
 
 // ===== SIGNAL HANDLER — fires when a valid signal passes all filters =====
 async function onSignal(e, sig) {
-  const nameMap = { BTC: 'BTC', XAU: 'XAU' };
+  const nameMap = { BTC: 'BTC', XAU: 'XAU', EUR: 'EUR' };
   const instShort = nameMap[e.symbol] || e.symbol;
   const dir = sig.action === 'LONG' ? 'BUY' : 'SELL';
   const emoji = sig.action === 'LONG' ? '📈' : '📉';
@@ -140,7 +149,7 @@ async function onSignal(e, sig) {
   const account = parseFloat(process.env.ACCOUNT_SIZE || '500');
   const riskPct = parseFloat(process.env.RISK_PCT || '0.5');
   const riskUsd = account * riskPct / 100;
-  const contractSize = e.symbol === 'BTC' ? 1 : 100;  // XAU: 100 oz per lot
+  const contractSize = e.symbol === 'BTC' ? 1 : e.symbol === 'XAU' ? 100 : 100000;  // EUR: 100,000 units per lot
   const lotsRaw = riskUsd / (sig.zoneRisk * contractSize);
   // Fallback: if lots rounds to 0 (risk too tight), use minimum 0.01 lots
   const lots = Math.max(0.01, Math.floor(lotsRaw * 100) / 100);
@@ -408,7 +417,7 @@ async function onSniperOutcome(e, outcomeType, sig) {
 // ===== SNIPER SIGNAL HANDLER (Engine B) — pushes to Telegram with [SNIPER] prefix =====
 // ISOLATED from V2's onSignal. Separate function, separate state, separate prefix.
 async function onSniperSignal(e, sig) {
-  const instShort = { BTC: 'BTC', XAU: 'XAU' }[e.symbol] || e.symbol;
+  const instShort = { BTC: 'BTC', XAU: 'XAU', EUR: 'EUR' }[e.symbol] || e.symbol;
   const dir = sig.action === 'LONG' ? 'BUY' : 'SELL';
   const emoji = sig.action === 'LONG' ? '📈' : '📉';
   // [SNIPER] prefix distinguishes these signals from V2's [V2] signals
@@ -449,7 +458,7 @@ const sniperJournal = [];
 // Format EXACTLY matches cl-btc-xau.html (per user request):
 //   "CL BTC SELL\nEntry: ...\nSL: ...\nTP: ... / ...\nTime: ... PHT\nTrigger: ...\nSweep: ..."
 async function onCLSignal(e, setup) {
-  const instShort = { BTC: 'BTC', XAU: 'XAU' }[e.symbol] || e.symbol;
+  const instShort = { BTC: 'BTC', XAU: 'XAU', EUR: 'EUR' }[e.symbol] || e.symbol;
   const dir = setup.dir === 'long' ? 'BUY' : 'SELL';
   const emoji = setup.dir === 'long' ? '📈' : '📉';
   // Title starts with "CL BTC SELL" / "CL XAU BUY" — exactly as user requested
@@ -507,7 +516,7 @@ const clJournal = [];
 // Port of cl-btc-xau.html EV map (lines 563-574) + notify() function (line 576)
 // Fires on: filled, tp1, tp2, be, stopped, missed, invalid, expired
 async function onCLOutcome(e, outcomeType, sig) {
-  const instShort = { BTC: 'BTC', XAU: 'XAU' }[e.symbol] || e.symbol;
+  const instShort = { BTC: 'BTC', XAU: 'XAU', EUR: 'EUR' }[e.symbol] || e.symbol;
   const dir = sig.dir === 'long' ? 'BUY' : 'SELL';
   const phtStr = CleanEngine.fmtPht(Date.now());
   const formedStr = sig.formedAt ? CleanEngine.fmtPht(sig.formedAt) : '—';
@@ -966,9 +975,9 @@ server.listen(PORT, HOST, () => {
   console.log(`HTTP:  http://${HOST}:${PORT}/health`);
   console.log(`Telegram: ${CONFIG.telegramChatIds.length} recipient(s): ${CONFIG.telegramChatIds.join(', ')}`);
   console.log(`Grade: ${CONFIG.minGrade}-only filter (Engine V2)`);
-  console.log(`Engine V2:     BTC + XAU (15m, 3/4 bias, 60-min sweep)`);
-  console.log(`Engine SNIPER: BTC + XAU (15m, 4/4 bias, 30-min sweep) — isolated`);
-  console.log(`Engine CL:     BTC + XAU (5m, 9-point checklist, FVG/OB, 1h HTF bias) — isolated`);
+  console.log(`Engine V2:     BTC + XAU + EUR (15m, 3/4 bias, 60-min sweep)`);
+  console.log(`Engine SNIPER: BTC + XAU + EUR (15m, 4/4 bias, 30-min sweep) — isolated`);
+  console.log(`Engine CL:     BTC + XAU + EUR (5m, 9-point checklist, FVG/OB, 1h HTF bias) — isolated`);
   console.log(`Data source: Exness REST (bootstrap) + Exness WebSocket (live ticks)`);
   console.log(`========================================\n`);
 
@@ -990,7 +999,7 @@ server.listen(PORT, HOST, () => {
       await bootstrap(e, 0);
       await new Promise(r => setTimeout(r, 500));
     }
-    console.log(`[${new Date().toISOString()}] V2 engines bootstrapped (BTC + XAU) from shared cache.`);
+    console.log(`[${new Date().toISOString()}] V2 engines bootstrapped (BTC + XAU + EUR) from shared cache.`);
 
     // === BOOTSTRAP SNIPER ENGINES (read from shared cache — no REST calls) ===
     if (!sniperBootstrapped) {
@@ -999,7 +1008,7 @@ server.listen(PORT, HOST, () => {
         await SniperEngine.bootstrap(se, 0);
         await new Promise(r => setTimeout(r, 500));
       }
-      console.log(`[${new Date().toISOString()}] SNIPER engines bootstrapped (BTC + XAU) from shared cache.`);
+      console.log(`[${new Date().toISOString()}] SNIPER engines bootstrapped (BTC + XAU + EUR) from shared cache.`);
     }
 
     // === BOOTSTRAP CL ENGINES (read from shared cache — no REST calls) ===
@@ -1009,7 +1018,7 @@ server.listen(PORT, HOST, () => {
         await CleanEngine.bootstrap(ce, 0);
         await new Promise(r => setTimeout(r, 500));
       }
-      console.log(`[${new Date().toISOString()}] CL engines bootstrapped (BTC + XAU) from shared cache.`);
+      console.log(`[${new Date().toISOString()}] CL engines bootstrapped (BTC + XAU + EUR) from shared cache.`);
     }
 
     // === START EXNESS WEBSOCKET ===

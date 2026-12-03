@@ -45,7 +45,7 @@ const DISCOVERY_HOST = 'api.exness-api.com';
 // Tick subscription id — Exness echoes this back in the subscription confirmation
 const SUB_ID = 'market-data-1';
 // Instruments we subscribe to for real-time ticks (Exness naming)
-const SUB_INSTRUMENTS = ['BTCUSD', 'XAUUSD'];
+const SUB_INSTRUMENTS = ['BTCUSD', 'XAUUSD', 'EURUSD'];
 
 // ===== RATE LIMIT / HEALTH STATS =====
 let rateStats = {

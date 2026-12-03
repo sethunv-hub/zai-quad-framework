@@ -46,9 +46,9 @@
 const exnessAPI = require('./exness-api');
 
 // ===== SYMBOL MAPPING (internal ↔ Exness) =====
-const SYMBOLS = ['BTC', 'XAU'];
-const EXNESS_SYMBOLS = { BTC: 'BTCUSD', XAU: 'XAUUSD' };
-const INTERNAL_FROM_EXNESS = { BTCUSD: 'BTC', XAUUSD: 'XAU' };
+const SYMBOLS = ['BTC', 'XAU', 'EUR'];
+const EXNESS_SYMBOLS = { BTC: 'BTCUSD', XAU: 'XAUUSD', EUR: 'EURUSD' };
+const INTERNAL_FROM_EXNESS = { BTCUSD: 'BTC', XAUUSD: 'XAU', EURUSD: 'EUR' };
 
 // ===== TIMEFRAME MAPPING (internal ↔ Exness) =====
 // internal keys: '5m', '15m', '1h', '1d'

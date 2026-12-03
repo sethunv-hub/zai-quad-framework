@@ -155,7 +155,7 @@ function bootPD(e) {
 
 // ===== PRICE HANDLING (matches SMC Sniper HTML handlePrice exactly) =====
 function handlePrice(e, price, offset, onSignal, onOutcome) {
-  if (!price || price < 100 || price > 1000000) return;
+  if (!price || price < 0.5 || price > 1000000) return;
   var adj = offset !== 0 ? price + offset : price;
   e.prev = e.price;
   e.price = adj;
@@ -401,6 +401,15 @@ function scanSig(e, onSignal) {
     e.signal.currentPrice = e.price;
     return;
   }
+  // Graduated cooldown (quality filter — prevents rapid-fire signals)
+  if (e.lastFireTime && e.lastFireQuality) {
+    var cdMins = { A: 60, B: 90, C: 120 }[e.lastFireQuality] || 60;
+    var elapsed = now - e.lastFireTime;
+    if (elapsed < cdMins * 60000) {
+      e.signal = { action: 'WAIT', reason: 'Cooldown ' + (cdMins - Math.floor(elapsed / 60000)) + 'm (last was ' + e.lastFireQuality + '-grade)' };
+      return;
+    }
+  }
   var lc = e.c15[e.c15.length - 1];
   if (!lc) { e.signal = { action: 'WAIT', reason: 'Building candles…' }; return; }
   var isNew = lc.key !== e.lastCK;
@@ -464,6 +473,25 @@ function evaluate(e) {
   var bias = e.bias;
   if (bias === 'neutral') return { action: 'WAIT', reason: 'No bias — waiting for trend or breakout' };
 
+  // === QUALITY FILTERS (final version — quality over quantity) ===
+  var h = gH();
+  var isAsian = h >= 0 && h < 7;
+  var disp = e.bd ? e.bd.displacement : 'Normal';
+
+  // Filter 6: Market consolidation — reject ALL signals when compressing
+  if (disp === 'Compression') return { action: 'WAIT', reason: 'Market compressing — skip' };
+
+  // Filter 2: Strong directional bias — require strength >= 3
+  if (!e.bd || e.bd.strength < 3) return { action: 'WAIT', reason: 'Bias strength too low (need >=3)' };
+
+  // Filter 4: Asian session requires strong displacement
+  if (isAsian && disp !== 'Bullish' && disp !== 'Bearish')
+    return { action: 'WAIT', reason: 'Asian session — need strong displacement' };
+
+  // Filter 5: Breakout-only signals rejected during Asian session
+  if (isAsian && e.bd && e.bd.structure && e.bd.structure.indexOf('Breakout') >= 0)
+    return { action: 'WAIT', reason: 'Asian session — breakout signals rejected' };
+
   // CRITICAL: 30-min sweep lookback (V2 uses 60-min)
   var recent = e.swept.filter(function(s) { return (new Date() - s.time) < 1800000; });
   var sweep = null;
@@ -492,10 +520,15 @@ function evaluate(e) {
       } else return { action: 'WAIT', reason: 'No upside sweep' };
     }
   }
-  if (!balT.includes(sweep.type) && sweep.name.indexOf('Breakout') < 0) return { action: 'WAIT', reason: sweep.name + ' not allowed' };
+  // Filter 3: Genuine liquidity sweep — only major levels
+  if (!majT.includes(sweep.type) && sweep.name.indexOf('Breakout') < 0)
+    return { action: 'WAIT', reason: 'Minor sweep at ' + sweep.name + ' — need major liquidity level' };
 
   var lc = e.c15[e.c15.length - 1];
   var body = Math.abs(lc.c - lc.o), range = lc.h - lc.l;
+  // Body strength filter: require body > 50% of range
+  if (range > 0 && body / range < 0.50)
+    return { action: 'WAIT', reason: 'Trigger candle too weak (body ' + ((body / range) * 100).toFixed(0) + '%)' };
   var isBE = lc.c < lc.o && body > range * 0.55, isPE = (lc.h - lc.o) > body * 2 && lc.c < lc.o;
   var isBuE = lc.c > lc.o && body > range * 0.55, isPBu = (lc.o - lc.l) > body * 2 && lc.c > lc.o;
   var trigger = null, entryType = 'smc';
